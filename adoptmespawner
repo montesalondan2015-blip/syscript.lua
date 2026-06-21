@@ -1,0 +1,530 @@
+-- Original remote hooking code (unchanged)
+local originalRemotes = {}
+pcall(function()
+    local routerInit = debug.getupvalue(
+        require(game.ReplicatedStorage.Fsys).load('RouterClient').init,
+        7
+    )
+    if routerInit then
+        for i, v in pairs(routerInit) do
+            v.Name = i
+            originalRemotes[i] = v
+        end
+    end
+end)
+
+local Fsys = require(game:GetService('ReplicatedStorage'):WaitForChild('Fsys'))
+local UIManager = Fsys.load('UIManager')
+local toys = Fsys.load('ClientData').get('inventory').toys
+local licenseUniqueId
+for i, v in pairs(toys) do
+    if v.id == 'trade_license' then
+        licenseUniqueId = i
+        break
+    end
+end
+local function hookedEquip(player, uniqueId, ...)
+    if uniqueId == licenseUniqueId then
+        UIManager.set_app_visibility('TradeHistoryApp', true)
+    end
+    return originalRemotes['ToolAPI/Equip'](player, uniqueId, ...)
+end
+local function hookedUnequip(player, uniqueId)
+    if uniqueId == licenseUniqueId then
+        UIManager.set_app_visibility('TradeHistoryApp', false)
+    end
+    return originalRemotes['ToolAPI/Unequip'](player, uniqueId)
+end
+pcall(function()
+    debug.setupvalue(
+        require(game.ReplicatedStorage.Fsys).load('RouterClient').init,
+        7,
+        setmetatable({
+            ['ToolAPI/Equip'] = hookedEquip,
+            ['ToolAPI/Unequip'] = hookedUnequip,
+        }, {
+            __index = originalRemotes,
+            __newindex = function(t, k, v)
+                if k == 'ToolAPI/Equip' or k == 'ToolAPI/Unequip' then
+                    rawset(t, k, v)
+                else
+                    originalRemotes[k] = v
+                end
+            end,
+        })
+    )
+end)
+
+-- Trade history hooking (unchanged)
+local Players = game:GetService('Players')
+local ReplicatedStorage = game:GetService('ReplicatedStorage')
+local Fsys = require(ReplicatedStorage:WaitForChild('Fsys'))
+local UIManager = Fsys.load('UIManager')
+local TradeHistoryApp = UIManager.apps.TradeHistoryApp
+local TradeApp = UIManager.apps.TradeApp
+local LocalPlayer = Players.LocalPlayer
+if TradeHistoryApp._ORIGINAL_create_trade_frame then
+    TradeHistoryApp._create_trade_frame =
+        TradeHistoryApp._ORIGINAL_create_trade_frame
+end
+if TradeApp._ORIGINAL_change_local_trade_state then
+    TradeApp._change_local_trade_state =
+        TradeApp._ORIGINAL_change_local_trade_state
+end
+if TradeApp._ORIGINAL_overwrite_local_trade_state then
+    TradeApp._overwrite_local_trade_state =
+        TradeApp._ORIGINAL_overwrite_local_trade_state
+end
+TradeHistoryApp._ORIGINAL_create_trade_frame =
+    TradeHistoryApp._create_trade_frame
+TradeApp._ORIGINAL_change_local_trade_state = TradeApp._change_local_trade_state
+TradeApp._ORIGINAL_overwrite_local_trade_state =
+    TradeApp._overwrite_local_trade_state
+local tradeOffers = {}
+TradeApp._change_local_trade_state = function(self, change, ...)
+    local state = self:_get_local_trade_state()
+    if state and state.trade_id then
+        if state.sender == LocalPlayer and change.sender_offer then
+            tradeOffers[state.trade_id] = {
+                items = table.clone(change.sender_offer.items),
+                isSender = true,
+            }
+        elseif state.recipient == LocalPlayer and change.recipient_offer then
+            tradeOffers[state.trade_id] = {
+                items = table.clone(change.recipient_offer.items),
+                isSender = false,
+            }
+        end
+    end
+    return TradeApp._ORIGINAL_change_local_trade_state(self, change, ...)
+end
+TradeApp._overwrite_local_trade_state = function(self, trade, ...)
+    if not trade and TradeApp._last_trade_id then
+        tradeOffers[TradeApp._last_trade_id] = nil
+    end
+    return TradeApp._ORIGINAL_overwrite_local_trade_state(self, trade, ...)
+end
+TradeHistoryApp._create_trade_frame = function(self, tradeData, ...)
+    if tradeData.trade_id and tradeOffers[tradeData.trade_id] then
+        local offer = tradeOffers[tradeData.trade_id]
+        local modified = table.clone(tradeData)
+
+        if offer.isSender then
+            modified.sender_items = table.clone(offer.items)
+        else
+            modified.recipient_items = table.clone(offer.items)
+        end
+        return self._ORIGINAL_create_trade_frame(self, modified, ...)
+    end
+    return self._ORIGINAL_create_trade_frame(self, tradeData, ...)
+end
+
+-- Visual pets trade hooking (unchanged)
+local ReplicatedStorage = game:GetService('ReplicatedStorage')
+local Players = game:GetService('Players')
+local Fsys = require(ReplicatedStorage:WaitForChild('Fsys'))
+local UIManager = Fsys.load('UIManager')
+local data
+local _overwrite_local_trade_state =
+    UIManager.apps.TradeApp._overwrite_local_trade_state
+UIManager.apps.TradeApp._overwrite_local_trade_state = function(
+    self,
+    trade,
+    ...
+)
+    if trade then
+        local offer = trade.sender == Players.LocalPlayer and trade.sender_offer
+            or trade.recipient == Players.LocalPlayer
+                and trade.recipient_offer
+        if offer then
+            if data then
+                offer.items = data
+            end
+        end
+    else
+        data = nil
+    end
+    return _overwrite_local_trade_state(self, trade, ...)
+end
+local _change_local_trade_state =
+    UIManager.apps.TradeApp._change_local_trade_state
+UIManager.apps.TradeApp._change_local_trade_state = function(self, change, ...)
+    local trade = UIManager.apps.TradeApp.local_trade_state
+    if trade then
+        local team = trade.sender == Players.LocalPlayer and 'sender_offer'
+            or trade.recipient == Players.LocalPlayer and 'recipient_offer'
+        if team then
+            local offer = change[team]
+            if offer and offer.items then
+                data = offer.items
+            end
+        end
+    end
+    return _change_local_trade_state(self, change, ...)
+end
+
+-- SPAWNER WITH PETNEONHELPER INTEGRATION
+local TweenService = game:GetService('TweenService')
+local Players = game:GetService('Players')
+local LocalPlayer = Players.LocalPlayer
+local RunService = game:GetService('RunService')
+
+-- Load required modules for neon functionality
+local load = require(game.ReplicatedStorage:WaitForChild('Fsys')).load
+
+-- INJECT THE DECOMPILED PETNEONHELPER FUNCTION
+local PetNeonHelper = {}
+do
+    local load = require(game.ReplicatedStorage:WaitForChild("Fsys")).load
+    local load_result1_upvr_2 = load("EffectsToggleHelper")
+    local var1_result1_upvr = load("new:PetRigs")
+    local tbl_2_upvr = {Color3.fromRGB(255, 72, 69), Color3.fromRGB(255, 96, 93), Color3.fromRGB(245, 255, 99), Color3.fromRGB(149, 255, 79), Color3.fromRGB(73, 255, 82), Color3.fromRGB(80, 255, 159), Color3.fromRGB(78, 47, 255), Color3.fromRGB(160, 97, 255), Color3.fromRGB(255, 97, 189), Color3.fromRGB(255, 101, 101)}
+    
+    PetNeonHelper = {
+        get_mega_neon_defaults = function()
+            return tbl_2_upvr
+        end;
+        apply_neon = function(arg1, arg2)
+            for i, v in pairs(arg2) do
+                local any_get_geo_part_result1_3 = var1_result1_upvr.get(arg1).get_geo_part(arg1, i)
+                if any_get_geo_part_result1_3 then
+                    if any_get_geo_part_result1_3:IsA("MeshPart") and any_get_geo_part_result1_3.TextureID ~= "" then
+                        any_get_geo_part_result1_3.TextureID = ""
+                    end
+                    for i_2, v_2 in pairs(v) do
+                        any_get_geo_part_result1_3[i_2] = v_2
+                    end
+                    any_get_geo_part_result1_3:SetAttribute("is_neon_transformed", true)
+                end
+            end
+            if arg1:FindFirstChild("NeonEffects") then
+                load_result1_upvr_2.toggle_effects(arg1.NeonEffects:GetDescendants(), true)
+            end
+            if arg1:FindFirstChild("NonNeonEffects") then
+                load_result1_upvr_2.toggle_effects(arg1.NonNeonEffects:GetDescendants(), false)
+            end
+        end;
+        disable_neon_effects = function(arg1)
+            if arg1:FindFirstChild("NeonEffects") then
+                load_result1_upvr_2.toggle_effects(arg1.NeonEffects:GetDescendants(), false)
+            end
+            if arg1:FindFirstChild("NonNeonEffects") then
+                load_result1_upvr_2.toggle_effects(arg1.NonNeonEffects:GetDescendants(), true)
+            end
+        end;
+    }
+    
+    local load_result1_upvr = load("PetColorHelper")
+    local setmetatable_result1_upvr = setmetatable({}, {
+        __mode = 'v';
+    })
+    local var1_result1_upvr_2 = load("LerpCIELUV")
+    
+    function PetNeonHelper.precache(arg1, arg2, arg3)
+        local var59
+        if arg3 then
+        end
+        local any_get_mega_neon_paint_entry_result1_2 = load_result1_upvr.get_mega_neon_paint_entry(arg3.Parent)
+        if any_get_mega_neon_paint_entry_result1_2 then
+            if not any_get_mega_neon_paint_entry_result1_2.gradient_to_apply then
+            end
+        else
+        end
+        var59 = nil
+        if not var59 then
+            if not arg2.mega_neon_colors then
+            end
+        end
+        
+        debug.setmemorycategory("PetEntities_NeonCache_Colors")
+        if setmetatable_result1_upvr[tbl_2_upvr] then
+            arg1.cached_colors = setmetatable_result1_upvr[tbl_2_upvr]
+        else
+            local tbl_7 = {}
+            for i_3, v_3 in ipairs(tbl_2_upvr) do
+                local tbl = {}
+                local var18_result1 = var1_result1_upvr_2(v_3, tbl_2_upvr[i_3 % #tbl_2_upvr + 1])
+                for i_4 = 0, 1, (1/60) do
+                    table.insert(tbl, var18_result1(i_4))
+                end
+                table.insert(tbl_7, tbl)
+            end
+            setmetatable_result1_upvr[tbl_2_upvr] = tbl_7
+            arg1.cached_colors = tbl_7
+        end
+        debug.resetmemorycategory()
+        
+        local tbl_6 = {}
+        if arg2.neon_parts then
+            for i_5 in pairs(arg2.mega_neon_parts or {}) do
+                local any_get_geo_part_result1 = var1_result1_upvr.get(arg3).get_geo_part(arg3, i_5)
+                local var66
+                if any_get_geo_part_result1 then
+                    var18_result1 = any_get_geo_part_result1
+                    var66 = table.insert
+                    var66(tbl_6, var18_result1)
+                    var18_result1 = "DisplayEyes"
+                    var66 = any_get_geo_part_result1:FindFirstChild(var18_result1)
+                    if not var66 then
+                        var18_result1 = "DisplayPart"
+                        var66 = any_get_geo_part_result1:FindFirstChild(var18_result1)
+                    end
+                    if var66 then
+                        var18_result1 = tbl_6
+                        table.insert(var18_result1, var66)
+                    end
+                end
+            end
+        end
+        arg1.cached_parts = tbl_6
+    end
+    
+    function PetNeonHelper.step_mega_neon(arg1, arg2, arg3)
+        if not arg3 or not arg3.mega_neon_parts then
+            return
+        end
+        if not arg1.cached_colors or not arg1.cached_parts then
+            PetNeonHelper.precache(arg1, arg3, arg2)
+        end
+        
+        debug.profilebegin("PetEntities_MegaNeon_CalculateFrame")
+        local tick_result1 = tick()
+        debug.profileend()
+        
+        if arg1.cached_colors and arg1.cached_parts and #arg1.cached_colors > 0 then
+            local colorIndex = math.floor(tick_result1 / 1.5) % #arg1.cached_colors + 1
+            local frameIndex = math.min(math.floor(tick_result1 % 1.5 * 60) + 1, 60)
+            if arg1.cached_colors[colorIndex] and arg1.cached_colors[colorIndex][frameIndex] then
+                for _, v_4 in ipairs(arg1.cached_parts) do
+                    v_4.Color = arg1.cached_colors[colorIndex][frameIndex]
+                end
+            end
+        end
+    end
+end
+
+-- Store the original DoNeonFusion remote for fallback
+local originalDoNeonFusion = nil
+
+-- Track fusion in progress
+local fusionInProgress = false
+local pendingAutoEquip = nil
+
+-- Store pet positions to prevent stacking
+local spawnedPetPositions = {}
+local positionOffset = Vector3.new(0, 0, 5)
+
+-- Real Adopt Me Mega Neon color sequences
+local REAL_MEGA_NEON_COLORS = {
+    DEFAULT = {
+        ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+            ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 127, 0)),
+            ColorSequenceKeypoint.new(0.33, Color3.fromRGB(255, 255, 0)),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 255, 0)),
+            ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
+            ColorSequenceKeypoint.new(0.83, Color3.fromRGB(75, 0, 130)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(148, 0, 211))
+        })
+    },
+    CROW = {
+        ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(40, 40, 40)),
+            ColorSequenceKeypoint.new(0.25, Color3.fromRGB(100, 100, 100)),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(180, 180, 180)),
+            ColorSequenceKeypoint.new(0.75, Color3.fromRGB(220, 220, 220)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(40, 40, 40))
+        })
+    },
+    OWL = {
+        ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(150, 75, 0)),
+            ColorSequenceKeypoint.new(0.25, Color3.fromRGB(255, 215, 0)),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 255, 150)),
+            ColorSequenceKeypoint.new(0.75, Color3.fromRGB(255, 215, 0)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(150, 75, 0))
+        })
+    },
+    PARROT = {
+        ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+            ColorSequenceKeypoint.new(0.2, Color3.fromRGB(255, 165, 0)),
+            ColorSequenceKeypoint.new(0.4, Color3.fromRGB(255, 255, 0)),
+            ColorSequenceKeypoint.new(0.6, Color3.fromRGB(0, 255, 0)),
+            ColorSequenceKeypoint.new(0.8, Color3.fromRGB(0, 0, 255)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(128, 0, 128))
+        })
+    },
+    BAT_DRAGON = {
+        ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(128, 0, 128)),
+            ColorSequenceKeypoint.new(0.25, Color3.fromRGB(255, 0, 255)),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(128, 0, 128)),
+            ColorSequenceKeypoint.new(0.75, Color3.fromRGB(75, 0, 130)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(128, 0, 128))
+        })
+    },
+    SHADOW_DRAGON = {
+        ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(40, 40, 40)),
+            ColorSequenceKeypoint.new(0.25, Color3.fromRGB(128, 0, 128)),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(75, 0, 130)),
+            ColorSequenceKeypoint.new(0.75, Color3.fromRGB(128, 0, 128)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(40, 40, 40))
+        })
+    },
+    FROST_DRAGON = {
+        ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(0, 191, 255)),
+            ColorSequenceKeypoint.new(0.25, Color3.fromRGB(135, 206, 235)),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(176, 224, 230)),
+            ColorSequenceKeypoint.new(0.75, Color3.fromRGB(135, 206, 235)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(0, 191, 255))
+        })
+    },
+    GIRAFFE = {
+        ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(210, 180, 140)),
+            ColorSequenceKeypoint.new(0.25, Color3.fromRGB(244, 164, 96)),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 228, 196)),
+            ColorSequenceKeypoint.new(0.75, Color3.fromRGB(244, 164, 96)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(210, 180, 140))
+        })
+    }
+}
+
+local function getRealMegaNeonColors(petName)
+    local upperName = petName:upper()
+    
+    if upperName:find("CROW") then
+        return REAL_MEGA_NEON_COLORS.CROW
+    elseif upperName:find("OWL") then
+        return REAL_MEGA_NEON_COLORS.OWL
+    elseif upperName:find("PARROT") then
+        return REAL_MEGA_NEON_COLORS.PARROT
+    elseif upperName:find("BAT DRAGON") or upperName:find("BATDRAGON") then
+        return REAL_MEGA_NEON_COLORS.BAT_DRAGON
+    elseif upperName:find("SHADOW DRAGON") or upperName:find("SHADOWDRAGON") then
+        return REAL_MEGA_NEON_COLORS.SHADOW_DRAGON
+    elseif upperName:find("FROST DRAGON") or upperName:find("FROSTDRAGON") then
+        return REAL_MEGA_NEON_COLORS.FROST_DRAGON
+    elseif upperName:find("GIRAFFE") then
+        return REAL_MEGA_NEON_COLORS.GIRAFFE
+    end
+    
+    return REAL_MEGA_NEON_COLORS.DEFAULT
+end
+
+local function getNonStackedPosition()
+    local playerPos = LocalPlayer.Character and LocalPlayer.Character.PrimaryPart and LocalPlayer.Character.PrimaryPart.Position
+    local basePosition = playerPos or Vector3.new(0, 10, 0)
+    
+    for i = 1, 100 do
+        local row = math.floor((i - 1) / 10)
+        local col = (i - 1) % 10
+        
+        local position = basePosition + Vector3.new(col * 4, 0, row * 4)
+        
+        local isOccupied = false
+        for _, pos in pairs(spawnedPetPositions) do
+            if (pos - position).Magnitude < 3 then
+                isOccupied = true
+                break
+            end
+        end
+        
+        if not isOccupied then
+            spawnedPetPositions[#spawnedPetPositions + 1] = position
+            return position
+        end
+    end
+    
+    local randomPosition = basePosition + Vector3.new(
+        math.random(-50, 50),
+        0,
+        math.random(-50, 50)
+    )
+    spawnedPetPositions[#spawnedPetPositions + 1] = randomPosition
+    return randomPosition
+end
+
+local function cleanupPositions()
+    while true do
+        task.wait(10)
+        if #spawnedPetPositions > 50 then
+            for i = 1, #spawnedPetPositions - 30 do
+                spawnedPetPositions[i] = nil
+            end
+            local newPositions = {}
+            for _, pos in pairs(spawnedPetPositions) do
+                if pos then
+                    table.insert(newPositions, pos)
+                end
+            end
+            spawnedPetPositions = newPositions
+        end
+    end
+end
+
+task.spawn(cleanupPositions)
+
+task.spawn(function()
+    local load = require(game.ReplicatedStorage:WaitForChild('Fsys')).load
+
+    local clientData = load('ClientData')
+    local items = load('KindDB')
+    local router = load('RouterClient')
+    local downloader = load('DownloadClient')
+    local animationManager = load('AnimationManager')
+    local petRigs = load('new:PetRigs')
+
+    local petModels = {}
+    local pets = {}
+    local equippedPet = nil
+    local mountedPet = nil
+    local currentMountTrack = nil
+
+    local megaNeonAnimators = {}
+
+    local function updateData(key, action)
+        local data = clientData.get(key)
+
+        local clonedData = table.clone(data)
+        clientData.predict(key, action(clonedData))
+    end
+
+    local function getUniqueId()
+        local HttpService = game:GetService('HttpService')
+        return HttpService:GenerateGUID(false)
+    end
+
+    local function getPetModel(kind)
+        if petModels[kind] then
+            return petModels[kind]
+        end
+
+        local streamed = downloader.promise_download_copy('Pets', kind):expect()
+        petModels[kind] = streamed
+        return streamed
+    end
+
+    local function createPet(id, properties, positionOverride)
+        local uniqueId = getUniqueId()
+        local item = items[id]
+        if not item then
+            warn('Pet ID not found: ' .. id)
+            return nil
+        end
+
+        local new_pet = {
+            unique = uniqueId,
+            category = 'pets',
+            id = id,
+            kind = item.kind,
+            newness_order = math.random(1, 900000),
+            properties = properties or {},
+            is_fusion_candidate = true,
+            fusion_ready = true,
+            can_fuse = true,
+            fusion_properties = {
+                is_n
